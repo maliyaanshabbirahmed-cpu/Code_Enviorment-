@@ -1,0 +1,5 @@
+streamlit>=1.40,<2
+streamlit-webrtc==0.63.4
+av==12.3.0
+numpy==1.26.4
+opencv-python-headless==4.10.0.84
