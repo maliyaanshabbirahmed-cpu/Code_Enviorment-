@@ -8,7 +8,7 @@ import av
 import cv2
 import numpy as np
 import streamlit as st
-from streamlit_webrtc import WebRtcMode, webrtc_streamer
+from streamlit_webrtc import VideoProcessorBase, WebRtcMode, webrtc_streamer
 
 st.set_page_config(page_title="VISIONCARE LIVE", page_icon="👁️", layout="wide")
 
@@ -59,7 +59,7 @@ def load_detector():
     labels = NAMES.read_text(encoding="utf-8").splitlines()
     return net, labels
 
-class ObjectDetectionProcessor:
+class ObjectDetectionProcessor(VideoProcessorBase):
     def __init__(self):
         self.net, self.labels = load_detector()
         self.lock = threading.Lock()
