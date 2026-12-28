@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 from PIL import Image
-from rapidocr_onnxruntime import RapidOCR
+from rapidocr import RapidOCR
 
 st.set_page_config(page_title="VISIONCARE AI", page_icon="👁️", layout="wide")
 
@@ -96,10 +96,11 @@ def detect_objects(image: Image.Image, threshold: float = 0.35):
     return Image.fromarray(result), rows
 
 def read_text(image: Image.Image):
-    result, _ = load_ocr()(np.array(image.convert("RGB")))
-    if not result:
+    # RapidOCR 3.x returns a RapidOCROutput object with a .txts attribute.
+    result = load_ocr()(np.array(image.convert("RGB")))
+    if result is None or not getattr(result, "txts", None):
         return "", []
-    lines = [item[1] for item in result if len(item) >= 2 and item[1].strip()]
+    lines = [line.strip() for line in result.txts if line and line.strip()]
     return "\n".join(lines), result
 
 def add_history(task: str, detail: str):
