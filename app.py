@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import time
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -43,8 +44,16 @@ def download_file(path: Path, url: str) -> None:
     if path.exists() and path.stat().st_size > 1000:
         return
     request = urllib.request.Request(url, headers={"User-Agent": "VISIONCARE-AI/1.0"})
-    with urllib.request.urlopen(request, timeout=90) as response, open(path, "wb") as out:
-        out.write(response.read())
+    temporary_path = path.with_suffix(path.suffix + ".part")
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response, open(temporary_path, "wb") as out:
+            out.write(response.read())
+        if temporary_path.stat().st_size <= 1000:
+            raise RuntimeError(f"Downloaded model file is unexpectedly small: {path.name}")
+        temporary_path.replace(path)
+    finally:
+        if temporary_path.exists():
+            temporary_path.unlink()
 
 @st.cache_resource(show_spinner="Loading the object-detection model…")
 def load_detector():
@@ -180,42 +189,62 @@ elif page == "Video Analysis":
     st.caption("The cloud server processes selected frames. Long videos are capped to keep resource use reasonable.")
     upload = st.file_uploader("Upload a video", type=["mp4", "mov", "avi", "m4v"])
     threshold = st.slider("Detection confidence", 0.10, 0.90, 0.35, 0.05, key="video_threshold")
-    if upload and st.button("Analyse video"):
-        temp_path = Path("/tmp/visioncare_input_video")
-        temp_path.write_bytes(upload.getvalue())
-        cap = cv2.VideoCapture(str(temp_path))
-        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        fps = cap.get(cv2.CAP_PROP_FPS) or 25
-        duration = total / fps if fps else 0
-        st.write(f"Duration: {duration:.1f}s · Frames: {total}")
-        max_samples = 12
-        stride = max(1, total // max_samples) if total else 1
-        frames, all_rows = [], []
-        progress = st.progress(0)
-        for i in range(max_samples):
-            if total and i * stride >= total:
-                break
-            cap.set(cv2.CAP_PROP_POS_FRAMES, i * stride)
-            ok, frame = cap.read()
-            if not ok:
-                break
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            annotated, rows = detect_objects(Image.fromarray(rgb), threshold)
-            frames.append((i * stride / fps, annotated))
-            all_rows.extend(rows)
-            progress.progress(min(1.0, (i + 1) / max_samples))
-        cap.release()
-        if frames:
-            cols = st.columns(2)
-            for i, (timestamp, frame_image) in enumerate(frames):
-                with cols[i % 2]:
-                    st.image(frame_image, caption=f"Sample at {timestamp:.1f}s", use_container_width=True)
-            st.metric("Objects found across sampled frames", len(all_rows))
-            if all_rows:
-                st.dataframe(pd.DataFrame(all_rows), use_container_width=True, hide_index=True)
-            add_history("Video analysis", f"{len(frames)} frames sampled; {len(all_rows)} detections")
-        else:
-            st.error("Could not read frames from this video.")
+    if upload:
+        if len(upload.getvalue()) > 50 * 1024 * 1024:
+            st.error("This video exceeds the 50 MB cloud upload limit. Please use a shorter or smaller video.")
+        elif st.button("Analyse video"):
+            suffix = Path(upload.name).suffix or ".mp4"
+            temp_path = None
+            cap = None
+            try:
+                with tempfile.NamedTemporaryFile(prefix="visioncare_", suffix=suffix, delete=False) as temp_file:
+                    temp_file.write(upload.getvalue())
+                    temp_path = Path(temp_file.name)
+
+                cap = cv2.VideoCapture(str(temp_path))
+                if not cap.isOpened():
+                    st.error("The uploaded video could not be opened. Try MP4 (H.264) format.")
+                else:
+                    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                    fps = cap.get(cv2.CAP_PROP_FPS) or 25
+                    duration = total / fps if fps else 0
+                    st.write(f"Duration: {duration:.1f}s · Frames: {total}")
+                    if total <= 0:
+                        st.error("The video contains no readable frames.")
+                    else:
+                        max_samples = min(12, total)
+                        sample_indices = np.linspace(0, total - 1, num=max_samples, dtype=int)
+                        frames, all_rows = [], []
+                        progress = st.progress(0)
+                        for sample_number, frame_index in enumerate(sample_indices, start=1):
+                            cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_index))
+                            ok, frame = cap.read()
+                            if not ok:
+                                continue
+                            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                            annotated, rows = detect_objects(Image.fromarray(rgb), threshold)
+                            frames.append((float(frame_index) / fps, annotated))
+                            all_rows.extend(rows)
+                            progress.progress(sample_number / max_samples)
+
+                        if frames:
+                            cols = st.columns(2)
+                            for frame_number, (timestamp, frame_image) in enumerate(frames):
+                                with cols[frame_number % 2]:
+                                    st.image(frame_image, caption=f"Sample at {timestamp:.1f}s", use_container_width=True)
+                            st.metric("Objects found across sampled frames", len(all_rows))
+                            if all_rows:
+                                st.dataframe(pd.DataFrame(all_rows), use_container_width=True, hide_index=True)
+                            add_history("Video analysis", f"{len(frames)} frames sampled; {len(all_rows)} detections")
+                        else:
+                            st.error("No frames could be decoded from this video.")
+            except Exception as exc:
+                st.error(f"Video analysis failed: {exc}")
+            finally:
+                if cap is not None:
+                    cap.release()
+                if temp_path is not None and temp_path.exists():
+                    temp_path.unlink(missing_ok=True)
 
 elif page == "History":
     st.subheader("Session history")
